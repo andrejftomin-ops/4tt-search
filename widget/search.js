@@ -203,11 +203,9 @@
             '<span class="tts-n">' + esc(p.n) + '<small>' + esc(p.m || '') + '</small></span>' +
             '<span class="tts-p">' + (p.v ? esc(T.from) + ' ' : '') + esc(p.p) + '</span></a>';
         });
-        var form = input.form;
-        var action = form ? form.getAttribute('action') : '';
-        if (action) {
-          html += '<a class="tts-all" href="' + esc(action + (action.indexOf('?') < 0 ? '?' : '&') + 'string=' + encodeURIComponent(q)) + '">' +
-            esc(T.all) + ' (' + res.length + ')</a>';
+        if (input.form) {
+          // Shoptet hľadá cez POST formulár → odkaz len odošle pôvodný formulár
+          html += '<a class="tts-all" href="#" data-tts-all="1">' + esc(T.all) + ' (' + res.length + ')</a>';
         }
       }
       box.innerHTML = html;
@@ -234,6 +232,13 @@
         e.preventDefault();
         location.href = items[active].href;
       } else if (e.key === 'Escape') hide();
+    });
+    box.addEventListener('click', function (e) {
+      var a = e.target.closest && e.target.closest('[data-tts-all]');
+      if (!a || !input.form) return;
+      e.preventDefault();
+      hide();
+      if (input.form.requestSubmit) input.form.requestSubmit(); else input.form.submit();
     });
     document.addEventListener('click', function (e) {
       if (e.target !== input && !box.contains(e.target)) hide();
