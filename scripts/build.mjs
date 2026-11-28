@@ -4,8 +4,10 @@ import { writeFile, mkdir } from 'node:fs/promises';
 
 const SHOPS = [
   { id: 'sk', feed: 'https://www.stolnytenis.sk/heureka/export/products.xml', currency: 'EUR', locale: 'sk-SK' },
-  { id: 'hu', feed: 'https://www.pingpongbolt.hu/heureka/export/products.xml', currency: 'HUF', locale: 'hu-HU' },
-  { id: 'cz', feed: 'https://www.pingpongobchod.cz/heureka/export/products.xml', currency: 'CZK', locale: 'cs-CZ' },
+  // HU e-shop nemá zapnutý Heureka feed → používame Google feed
+  { id: 'hu', feed: 'https://www.pingpongbolt.hu/google/export/products.xml', format: 'google', currency: 'HUF', locale: 'hu-HU' },
+  // CZ e-shop má feedy chránené (whitelist IP + bezpečnostný hash) → URL s hashom je v GitHub Secrets (FEED_CZ)
+  { id: 'cz', feed: process.env.FEED_CZ || 'https://www.pingpongobchod.cz/heureka/export/products.xml', currency: 'CZK', locale: 'cs-CZ' },
 ];
 
 const decode = (s) =>
@@ -23,46 +25,65 @@ const tag = (xml, name) => {
 const tagsAll = (xml, name) =>
   [...xml.matchAll(new RegExp(`<${name}>([\\s\\S]*?)</${name}>`, 'g'))].map((m) => decode(m[1]));
 
-export function buildProducts(xml, { currency = 'EUR', locale = 'sk-SK' } = {}) {
+// Mapovanie polí pre Heureka a Google feed
+const FORMATS = {
+  heureka: {
+    item: /<SHOPITEM>([\s\S]*?)<\/SHOPITEM>/g,
+    id: 'ITEM_ID', group: 'ITEMGROUP_ID', name: ['PRODUCTNAME', 'PRODUCT'], url: 'URL', img: 'IMGURL',
+    price: ['PRICE_VAT'], brand: 'MANUFACTURER', codes: ['EAN', 'PRODUCTNO'],
+    param: 'PARAM', paramName: 'PARAM_NAME',
+    inStock: (it) => tag(it, 'DELIVERY_DATE') === '0',
+  },
+  google: {
+    item: /<item>([\s\S]*?)<\/item>/g,
+    id: 'g:id', group: 'g:item_group_id', name: ['title', 'g:title'], url: 'link', img: 'g:image_link',
+    price: ['g:sale_price', 'g:price'], brand: 'g:brand', codes: ['g:gtin', 'g:mpn'],
+    param: 'g:product_detail', paramName: 'g:attribute_name',
+    inStock: (it) => tag(it, 'g:availability') === 'in stock',
+  },
+};
+
+export function buildProducts(xml, { currency = 'EUR', locale = 'sk-SK', format = 'heureka' } = {}) {
+  const F = FORMATS[format];
+  const first = (it, names) => { for (const n of names) { const v = tag(it, n); if (v) return v; } return ''; };
   const fmtWhole = new Intl.NumberFormat(locale, { style: 'currency', currency, maximumFractionDigits: 0 });
   const fmtDec = new Intl.NumberFormat(locale, { style: 'currency', currency, minimumFractionDigits: 2, maximumFractionDigits: 2 });
   const fmt = { format: (n) => (Number.isInteger(n) || currency !== 'EUR' ? fmtWhole : fmtDec).format(n) };
   const groups = new Map();
 
-  for (const m of xml.matchAll(/<SHOPITEM>([\s\S]*?)<\/SHOPITEM>/g)) {
-    const it = m[1];
-    const id = tag(it, 'ITEM_ID');
-    const gid = tag(it, 'ITEMGROUP_ID') || id;
-    let name = tag(it, 'PRODUCTNAME') || tag(it, 'PRODUCT');
+  for (const m of xml.matchAll(F.item)) {
+    const it = m[1].replace(/<g:shipping>[\s\S]*?<\/g:shipping>/g, '');
+    const id = tag(it, F.id);
+    const gid = tag(it, F.group) || id;
+    let name = first(it, F.name);
     // odrezať parametre variantu ("... Typ držania: Konkána / FL")
-    for (const pm of tagsAll(it, 'PARAM')) {
-      const pn = tag(pm, 'PARAM_NAME');
+    for (const pm of tagsAll(it, F.param)) {
+      const pn = tag(pm, F.paramName);
       if (!pn) continue;
       const idx = name.indexOf(' ' + pn + ':');
       if (idx > 0) name = name.slice(0, idx);
     }
-    const price = parseFloat(tag(it, 'PRICE_VAT').replace(',', '.')) || 0;
-    const delivery = tag(it, 'DELIVERY_DATE');
-    const codes = [id, tag(it, 'EAN'), tag(it, 'PRODUCTNO')].filter(Boolean);
+    const price = parseFloat(first(it, F.price).replace(',', '.')) || 0;
+    const inStock = F.inStock(it);
+    const codes = [id, ...F.codes.map((c) => tag(it, c))].filter(Boolean);
 
     let g = groups.get(gid);
     if (!g) {
       g = {
         n: name.trim(),
-        u: tag(it, 'URL').replace(/\?.*$/, ''),
-        i: tag(it, 'IMGURL'),
-        m: tag(it, 'MANUFACTURER'),
-
+        u: tag(it, F.url).replace(/\?.*$/, ''),
+        i: tag(it, F.img),
+        m: tag(it, F.brand),
         k: [gid],
         min: price, max: price,
-        a: delivery === '0',
+        a: inStock,
       };
       groups.set(gid, g);
     }
     for (const c of codes) if (!g.k.includes(c)) g.k.push(c);
     g.min = Math.min(g.min, price);
     g.max = Math.max(g.max, price);
-    if (delivery === '0') g.a = true;
+    if (inStock) g.a = true;
   }
 
   return [...groups.values()].map(({ min, max, ...g }) => ({
@@ -78,7 +99,7 @@ async function main() {
   let failed = 0;
   for (const shop of SHOPS) {
     try {
-      const res = await fetch(shop.feed);
+      const res = await fetch(shop.feed, { headers: { 'User-Agent': '4tt-search-bot (+https://github.com/andrejftomin-ops/4tt-search)' } });
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
       const xml = await res.text();
       const products = buildProducts(xml, shop);
