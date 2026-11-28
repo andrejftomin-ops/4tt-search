@@ -19,10 +19,12 @@ jobs:
         with:
           node-version: 22
       - run: node scripts/build.mjs
+        env:
+          FEED_CZ: ${{ secrets.FEED_CZ }}
       - name: Uložiť zmeny
         run: |
           git config user.name "4tt-bot"
           git config user.email "actions@users.noreply.github.com"
           git add data/
           git diff --cached --quiet || git commit -m "Aktualizácia produktov $(date -u +%F_%H:%M)"
-          git push
+          git pull --rebase && git push
