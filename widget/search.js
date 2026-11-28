@@ -142,6 +142,41 @@
     return out;
   }
 
+  // Oprava preklepov pre stránku výsledkov Shoptetu (tá preklepy nezvláda):
+  // slovo, ktoré sedí len "s preklepom", nahradí skutočným slovom z nájdených produktov.
+  function correct(query) {
+    var res = search(query);
+    if (!res.length) return query;
+    var qt = tokens(query);
+    var orig = query.trim().split(/\s+/);
+    var top = res.slice(0, MAX);
+    var changed = false;
+    var fixed = qt.map(function (t) {
+      var keep = false, counts = {};
+      top.forEach(function (r) {
+        (r.x.p.n + ' ' + (r.x.p.m || '')).split(/\s+/).forEach(function (w) {
+          var clean = w.replace(/^[^\w\u00C0-\u024F]+|[^\w\u00C0-\u024F+]+$/g, '');
+          var nw = norm(clean);
+          if (!nw) return;
+          if (nw === t || nw.indexOf(t) === 0 || (t.length >= 5 && nw.indexOf(t.slice(0, -1)) === 0)) { keep = true; return; }
+          if (t.length >= 4) {
+            var al = t.length >= 7 ? 2 : 1;
+            if (dist(t, nw, al) <= al) counts[clean] = (counts[clean] || 0) + 1;
+          }
+        });
+      });
+      if (keep) return null;
+      var best = null, bc = 0;
+      for (var w in counts) if (counts[w] > bc) { bc = counts[w]; best = w; }
+      if (best) changed = true;
+      return best;
+    });
+    if (!changed) return query;
+    return qt.map(function (t, i) {
+      return fixed[i] || (orig.length === qt.length ? orig[i] : t);
+    }).join(' ');
+  }
+
   // ---------- UI ----------
   var css =
     '.tts-box{position:absolute;z-index:99999;background:#fff;border:1px solid #ddd;border-radius:6px;box-shadow:0 8px 24px rgba(0,0,0,.15);max-height:70vh;overflow:auto;font-size:14px;text-align:left}' +
@@ -240,6 +275,15 @@
       hide();
       if (input.form.requestSubmit) input.form.requestSubmit(); else input.form.submit();
     });
+    // pred odoslaním na stránku výsledkov (Enter, lupa, "všetky výsledky") opraviť preklepy
+    if (input.form) {
+      document.addEventListener('submit', function (e) {
+        if (e.target !== input.form || !products) return;
+        var v = input.value.trim();
+        var c = correct(v);
+        if (c !== v) input.value = c;
+      }, true);
+    }
     document.addEventListener('click', function (e) {
       if (e.target !== input && !box.contains(e.target)) hide();
     });
@@ -265,7 +309,7 @@
     document.head.appendChild(st2);
   }
 
-  window.TTSearch = { search: function (q) { return search(q).map(function (r) { return r.x.p; }); }, load: load, init: init };
+  window.TTSearch = { search: function (q) { return search(q).map(function (r) { return r.x.p; }); }, correct: function (q) { return correct(q); }, load: load, init: init };
 
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', init);
   else init();
