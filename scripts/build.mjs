@@ -1,6 +1,6 @@
 // Stiahne Heureka feed z každého e-shopu a vyrobí z neho malý JSON pre našeptávač.
 // Spustenie: node scripts/build.mjs   (bez závislostí, Node 18+)
-import { writeFile, mkdir } from 'node:fs/promises';
+import { writeFile, readFile, mkdir } from 'node:fs/promises';
 
 const SHOPS = [
   { id: 'sk', feed: 'https://www.stolnytenis.sk/heureka/export/products.xml', currency: 'EUR', locale: 'sk-SK' },
@@ -94,14 +94,30 @@ export function buildProducts(xml, { currency = 'EUR', locale = 'sk-SK', format 
   }));
 }
 
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+// Stiahnutie feedu s opakovaním (Shoptet občas v noci krátko neodpovedá)
+async function fetchFeed(url, tries = 3) {
+  let last;
+  for (let i = 1; i <= tries; i++) {
+    try {
+      const res = await fetch(url, { headers: { 'User-Agent': '4tt-search-bot (+https://github.com/andrejftomin-ops/4tt-search)' } });
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      return await res.text();
+    } catch (e) {
+      last = e;
+      if (i < tries) { console.log(`  pokus ${i} zlyhal (${e.message}), skúšam znova o 30 s…`); await sleep(30000); }
+    }
+  }
+  throw last;
+}
+
 async function main() {
   await mkdir(new URL('../data/', import.meta.url), { recursive: true });
   let failed = 0;
   for (const shop of SHOPS) {
     try {
-      const res = await fetch(shop.feed, { headers: { 'User-Agent': '4tt-search-bot (+https://github.com/andrejftomin-ops/4tt-search)' } });
-      if (!res.ok) throw new Error(`HTTP ${res.status}`);
-      const xml = await res.text();
+      const xml = await fetchFeed(shop.feed);
       const products = buildProducts(xml, shop);
       if (products.length < 50) throw new Error(`podozrivo málo produktov (${products.length})`);
       const out = JSON.stringify({ updated: new Date().toISOString(), products });
@@ -112,7 +128,16 @@ async function main() {
       console.error(`${shop.id}: CHYBA – ${e.message} (ponechávam starý súbor)`);
     }
   }
-  if (failed === SHOPS.length) process.exit(1);
+  if (failed === SHOPS.length) {
+    // Chybu (a e-mail) hlásime, len ak sú dáta staršie ako 24 hodín – krátky výpadok nevadí.
+    let ageH = Infinity;
+    try {
+      const old = JSON.parse(await readFile(new URL('../data/sk.json', import.meta.url), 'utf8'));
+      ageH = (Date.now() - Date.parse(old.updated)) / 3600000;
+    } catch {}
+    if (ageH > 24) { console.error(`Dáta sú staré ${ageH.toFixed(0)} h – hlásim chybu.`); process.exit(1); }
+    console.log(`Všetky feedy dočasne nedostupné, dáta sú staré ${ageH.toFixed(1)} h – skúsim pri ďalšom behu.`);
+  }
 }
 
 if (import.meta.url === `file://${process.argv[1]}`) main();
